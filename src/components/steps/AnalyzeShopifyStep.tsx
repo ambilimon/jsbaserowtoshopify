@@ -67,7 +67,7 @@ export const AnalyzeShopifyStep = () => {
                       }
                     }
                   }
-                  metafields(first: 100, namespace: "custom") {
+                  metafields(first: 100) {
                     edges {
                       node {
                         namespace

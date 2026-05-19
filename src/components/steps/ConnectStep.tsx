@@ -75,18 +75,22 @@ export const ConnectStep = () => {
   };
 
   const testBaserow = async () => {
-    if (!baserowToken || !baserowTableId) {
-      toast.error('Add Baserow Database Token and Table ID in Settings.');
+    if (!baserowToken) {
+      toast.error('Add Baserow Database Token in Settings.');
       return;
     }
 
     setBaserowStatus('testing');
     setBaserowMessage('Testing connection...');
     try {
-      await baserowRequest(baserowToken, `/database/fields/table/${baserowTableId}/`);
-      await baserowRequest(baserowToken, `/database/rows/table/${baserowTableId}/?size=1`);
+      if (baserowTableId) {
+        await baserowRequest(baserowToken, `/database/fields/table/${baserowTableId}/`);
+        await baserowRequest(baserowToken, `/database/rows/table/${baserowTableId}/?size=1`);
+      } else {
+        await baserowRequest(baserowToken, '/database/tables/all-tables/');
+      }
       setBaserowStatus('success');
-      setBaserowMessage('Connected successfully. The token has read access to this table.');
+      setBaserowMessage(baserowTableId ? 'Connected successfully. The token has read access to this table.' : 'Connected successfully. The token can discover accessible workspace tables.');
     } catch (err: any) {
       setBaserowStatus('error');
       setBaserowMessage(`Failed: ${err.message || 'Check token and table ID.'}`);
@@ -155,7 +159,11 @@ export const ConnectStep = () => {
   const handleConnect = async () => {
     setLoading(true);
     try {
-      await baserowRequest(baserowToken, `/database/fields/table/${baserowTableId}/`);
+      if (baserowTableId) {
+        await baserowRequest(baserowToken, `/database/fields/table/${baserowTableId}/`);
+      } else {
+        await baserowRequest(baserowToken, '/database/tables/all-tables/');
+      }
 
       if (!shopifyToken) {
         await authorizeShopify();
@@ -180,7 +188,6 @@ export const ConnectStep = () => {
     !shopifyToken && !shopifyClientId && 'Shopify token or Client ID',
     !shopifyToken && !shopifyClientSecret && 'Client Secret',
     !baserowToken && 'Baserow token',
-    !baserowTableId && 'Baserow table ID',
   ].filter(Boolean);
 
   return (
@@ -272,14 +279,14 @@ export const ConnectStep = () => {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-800 uppercase tracking-widest">Baserow</h3>
-                <p className="text-sm text-slate-500 mt-2 truncate">Table {baserowTableId || 'not set'}</p>
+                <p className="text-sm text-slate-500 mt-2 truncate">{baserowTableId ? `Fallback table ${baserowTableId}` : 'Workspace table discovery'}</p>
               </div>
-              {baserowToken && baserowTableId && <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />}
+              {baserowToken && <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />}
             </div>
             <button
               type="button"
               onClick={testBaserow}
-              disabled={!baserowToken || !baserowTableId || baserowStatus === 'testing'}
+              disabled={!baserowToken || baserowStatus === 'testing'}
               className="mt-6 w-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-2.5 rounded-lg disabled:opacity-50 inline-flex items-center justify-center"
             >
               {baserowStatus === 'testing' && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
