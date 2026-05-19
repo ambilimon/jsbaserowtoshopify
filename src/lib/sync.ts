@@ -51,6 +51,7 @@ export interface MetafieldConstraintResult {
 
 const clean = (value: unknown) => String(value ?? '').trim();
 const normalizeText = (value: unknown) => clean(value).toLowerCase();
+const WORKSPACE_ROW_META = '__workspaceSync';
 
 export const SAREE_IMAGE_SLOTS = [
   { key: 'fullSareeImage', label: 'Full Saree Image', defaultBaserowField: 'Full Saree Image' },
@@ -469,6 +470,53 @@ export const getMappedMetafields = (
   });
 };
 
+const normalizeBaserowMetafieldKey = (value: unknown) => {
+  const key = clean(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  return key || 'detail';
+};
+
+const isWorkspaceAuditField = (field: BaserowField) =>
+  /\b(sync|status|error|notes?|shopify|product url|created|modified)\b/i.test(field.name);
+
+const isWorkspaceImageField = (field: BaserowField) =>
+  ['file', 'url'].includes(field.type) || /\b(image|images|photo|photos|gallery|media|picture|thumbnail|view)\b/i.test(field.name);
+
+const getWorkspaceExtraMetafields = (
+  row: any,
+  baserowFields: BaserowField[],
+  fieldMapping: Record<string, string>,
+  imageFieldIds: string[],
+  imageSlotMapping: ImageSlotMapping
+): ProductMappedMetafield[] => {
+  if (!row?.[WORKSPACE_ROW_META]) return [];
+
+  const excludedFieldIds = new Set([
+    ...Object.values(fieldMapping).map(String),
+    ...imageFieldIds.map(String),
+    ...Object.values(imageSlotMapping).map(String),
+  ]);
+
+  return baserowFields.flatMap((field) => {
+    const fieldId = String(field.id);
+    if (excludedFieldIds.has(fieldId)) return [];
+    if (isWorkspaceAuditField(field) || isWorkspaceImageField(field)) return [];
+
+    const value = Array.from(new Set(extractBaserowValues(row[`field_${field.id}`]).map((item) => String(item).trim()).filter(Boolean))).join(', ');
+    if (!value) return [];
+
+    return [{
+      namespace: 'baserow',
+      key: normalizeBaserowMetafieldKey(field.name),
+      type: value.length > 255 ? 'multi_line_text_field' : 'single_line_text_field',
+      value: value.slice(0, 65000),
+    }];
+  });
+};
+
 export const getGeneratedTags = (
   row: any,
   baserowFields: BaserowField[],
@@ -517,9 +565,14 @@ export const buildProductSyncDraft = (
   const uploadPrice = applyPriceMarkup(normalizedPrice.value, normalizedMarkup);
   const descriptionHtml = getRowValue(row, fieldMapping, 'descriptionHtml');
   const specifications = getRowValue(row, fieldMapping, 'specifications');
-  const categoryRaw = getCategoryMappingValue(row, fieldMapping, categoryMapping, baserowFields);
+  const mappedCategoryRaw = getCategoryMappingValue(row, fieldMapping, categoryMapping, baserowFields);
+  const workspaceCategoryFallback = row?.[WORKSPACE_ROW_META]?.tableName || null;
+  const categoryRaw = mappedCategoryRaw || workspaceCategoryFallback;
   const mappedImages = getMappedImageUrls(row, imageSlotMapping, fieldMapping, imageFieldIds);
-  const mappedMetafields = getMappedMetafields(row, metafieldMapping, metafieldDefinitions);
+  const mappedMetafields = [
+    ...getMappedMetafields(row, metafieldMapping, metafieldDefinitions),
+    ...getWorkspaceExtraMetafields(row, baserowFields, fieldMapping, imageFieldIds, imageSlotMapping),
+  ];
 
   return {
     title: title ? String(title) : null,

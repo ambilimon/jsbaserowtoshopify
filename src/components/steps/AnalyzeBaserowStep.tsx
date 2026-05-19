@@ -3,6 +3,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { baserowRequest } from '../../lib/api';
 import toast from 'react-hot-toast';
 import { AlertCircle, Loader2, Database, Search, TableProperties } from 'lucide-react';
+import { annotateWorkspaceRow, type BaserowTableDataset, type BaserowTableInfo } from '../../lib/workspaceSync';
 
 const REQUIRED_PRODUCT_COLUMNS = [
   ['Product Title', ['title', 'product title', 'name']],
@@ -28,12 +29,15 @@ export const AnalyzeBaserowStep = () => {
     setBaserowFields,
     baserowRows,
     setBaserowRows,
+    fieldMapping,
+    imageSlotMapping,
     nextStep 
   } = useAppStore();
 
   const [loading, setLoading] = useState(true);
   const [scanStatus, setScanStatus] = useState('Starting Baserow scan...');
   const [fieldSearch, setFieldSearch] = useState('');
+  const [datasets, setDatasets] = useState<BaserowTableDataset[]>([]);
 
   const visibleFields = useMemo(() => {
     const search = normalizeName(fieldSearch);
@@ -49,26 +53,83 @@ export const AnalyzeBaserowStep = () => {
   }, [baserowFields]);
 
   useEffect(() => {
+    const extractTables = (payload: any): BaserowTableInfo[] => {
+      const candidates = Array.isArray(payload) ? payload : payload?.results || payload?.tables || [];
+      return candidates
+        .map((table: any) => ({
+          id: Number(table.id),
+          name: String(table.name || `Table ${table.id}`),
+          database_id: table.database_id || table.database?.id,
+          order: table.order,
+        }))
+        .filter((table: BaserowTableInfo) => Number.isFinite(table.id));
+    };
+
+    const fetchRows = async (tableId: number) => {
+      const rows: any[] = [];
+      let page = 1;
+      let hasMoreRows = true;
+
+      while (hasMoreRows) {
+        const rowsRes = await baserowRequest(baserowToken, `/database/rows/table/${tableId}/?size=200&page=${page}`);
+        rows.push(...(rowsRes.results || []));
+        hasMoreRows = Boolean(rowsRes.next);
+        page += 1;
+      }
+
+      return rows;
+    };
+
     const fetchBaserowData = async () => {
       try {
         setLoading(true);
+        setScanStatus('Discovering Baserow tables...');
 
-        const fieldsRes = await baserowRequest(baserowToken, `/database/fields/table/${baserowTableId}/`);
-        setBaserowFields(fieldsRes);
-
-        const rows: any[] = [];
-        let page = 1;
-        let hasMoreRows = true;
-
-        while (hasMoreRows) {
-          setScanStatus(`Scanning Baserow rows... ${rows.length} loaded`);
-          const rowsRes = await baserowRequest(baserowToken, `/database/rows/table/${baserowTableId}/?size=200&page=${page}`);
-          rows.push(...(rowsRes.results || []));
-          hasMoreRows = Boolean(rowsRes.next);
-          page += 1;
+        let tables: BaserowTableInfo[] = [];
+        try {
+          tables = extractTables(await baserowRequest(baserowToken, '/database/tables/all-tables/'));
+        } catch (error) {
+          if (baserowTableId) {
+            tables = [{ id: Number(baserowTableId), name: `Table ${baserowTableId}` }];
+          } else {
+            throw error;
+          }
         }
 
-        setBaserowRows(rows);
+        if (tables.length === 0 && baserowTableId) {
+          tables = [{ id: Number(baserowTableId), name: `Table ${baserowTableId}` }];
+        }
+
+        const nextDatasets: BaserowTableDataset[] = [];
+        const allFields = new Map<string, any>();
+        const annotatedRows: any[] = [];
+
+        for (const table of tables) {
+          setScanStatus(`Scanning ${table.name}...`);
+          try {
+            const fieldsRes = await baserowRequest(baserowToken, `/database/fields/table/${table.id}/`);
+            const rows = await fetchRows(table.id);
+            const annotated = rows.map((row) => annotateWorkspaceRow(row, table, fieldsRes, fieldMapping, imageSlotMapping));
+            annotated.forEach((row) => annotatedRows.push(row));
+            fieldsRes.forEach((field: any) => allFields.set(String(field.id), field));
+            const eligibleRows = annotated.filter((row) => row.__workspaceSync?.syncGateEligible).length;
+            nextDatasets.push({
+              table,
+              fields: fieldsRes,
+              rows: annotated,
+              eligibleRows,
+              blockedRows: annotated.length - eligibleRows,
+              syncGateFieldId: annotated[0]?.__workspaceSync?.syncGateFieldId || null,
+              syncGateFieldName: annotated[0]?.__workspaceSync?.syncGateFieldName || null,
+            });
+          } catch (error) {
+            console.warn(`Skipping Baserow table ${table.id}`, error);
+          }
+        }
+
+        setDatasets(nextDatasets);
+        setBaserowFields(Array.from(allFields.values()));
+        setBaserowRows(annotatedRows);
 
       } catch (error: any) {
         toast.error('Failed to fetch Baserow structure: ' + error.message);
@@ -79,6 +140,9 @@ export const AnalyzeBaserowStep = () => {
 
     fetchBaserowData();
   }, []);
+
+  const eligibleRowCount = baserowRows.filter((row) => row.__workspaceSync?.syncGateEligible).length;
+  const blockedRowCount = Math.max(0, baserowRows.length - eligibleRowCount);
 
   return (
     <div className="flex flex-col h-full bg-slate-50 overflow-y-auto">
@@ -104,7 +168,8 @@ export const AnalyzeBaserowStep = () => {
                  </div>
                  <div>
                     <h3 className="text-sm font-bold text-slate-800 uppercase tracking-widest mb-1">Rows Found</h3>
-                    <p className="text-3xl font-bold text-slate-800">{baserowRows.length}</p>
+                    <p className="text-3xl font-bold text-slate-800">{eligibleRowCount}</p>
+                    <p className="text-xs text-slate-500 mt-1">{blockedRowCount} blocked by sync gate</p>
                  </div>
               </div>
               <div className="p-6 bg-white border border-slate-200 rounded-xl shadow-sm hover:border-slate-300 transition-colors flex items-center gap-4">
@@ -112,11 +177,31 @@ export const AnalyzeBaserowStep = () => {
                     <TableProperties className="text-emerald-600 w-6 h-6" />
                  </div>
                  <div>
-                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-widest mb-1">Fields Found</h3>
-                    <p className="text-3xl font-bold text-slate-800">{baserowFields.length}</p>
+                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-widest mb-1">Tables Found</h3>
+                    <p className="text-3xl font-bold text-slate-800">{datasets.length}</p>
+                    <p className="text-xs text-slate-500 mt-1">{baserowFields.length} total fields</p>
                  </div>
               </div>
             </div>
+
+            {datasets.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 bg-slate-50">
+                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-widest">Workspace Tables</h3>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {datasets.map((dataset) => (
+                    <div key={dataset.table.id} className="px-6 py-4 grid grid-cols-1 md:grid-cols-12 gap-3 text-sm">
+                      <div className="md:col-span-4 font-semibold text-slate-800">{dataset.table.name}</div>
+                      <div className="md:col-span-2 text-slate-600">{dataset.rows.length} rows</div>
+                      <div className="md:col-span-2 text-emerald-700 font-semibold">{dataset.eligibleRows} eligible</div>
+                      <div className="md:col-span-2 text-amber-700 font-semibold">{dataset.blockedRows} blocked</div>
+                      <div className="md:col-span-2 text-slate-500 truncate" title={dataset.syncGateFieldName || 'No sync gate'}>{dataset.syncGateFieldName || 'No sync gate'}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {missingRecommendedColumns.length > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-3">

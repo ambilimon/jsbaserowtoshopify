@@ -5,6 +5,7 @@ import axios from 'axios';
 import toast from 'react-hot-toast';
 import { compactBaserowRows, compactShopifyProducts } from '../../lib/aiContext';
 import { getCategoryRawValues, getSuitCategoryKey, isOptionalCategoryValue } from '../../lib/sync';
+import { getRowFieldMapping, getRowFields, getRowTableName } from '../../lib/workspaceSync';
 
 const FIXED_AUDIT_FIELD_IDS = ['8253902', '8253903', '8253905', '8253906'];
 
@@ -59,9 +60,13 @@ export const CategoryMappingStep = () => {
   const uniqueCategories = useMemo(() => {
     const cats = new Set<string>();
     baserowRows.forEach(row => {
-      getCategoryRawValues(row, fieldMapping).forEach((value) => cats.add(value));
-      const suitCategoryKey = getSuitCategoryKey(row, baserowFields);
+      const rowFieldMapping = getRowFieldMapping(row, fieldMapping);
+      const rowFields = getRowFields(row, baserowFields);
+      getCategoryRawValues(row, rowFieldMapping).forEach((value) => cats.add(value));
+      const suitCategoryKey = getSuitCategoryKey(row, rowFields);
       if (suitCategoryKey) cats.add(suitCategoryKey);
+      const tableName = getRowTableName(row);
+      if (!getCategoryRawValues(row, rowFieldMapping).length && tableName) cats.add(tableName);
     });
     return Array.from(cats).sort((a, b) => a.localeCompare(b));
   }, [baserowRows, baserowFields, fieldMapping]);
@@ -69,11 +74,13 @@ export const CategoryMappingStep = () => {
   const suitCategoryStats = useMemo(() => {
     const stats: Record<string, { count: number; sourceCategories: Set<string> }> = {};
     baserowRows.forEach((row) => {
-      const suitCategoryKey = getSuitCategoryKey(row, baserowFields);
+      const rowFieldMapping = getRowFieldMapping(row, fieldMapping);
+      const rowFields = getRowFields(row, baserowFields);
+      const suitCategoryKey = getSuitCategoryKey(row, rowFields);
       if (!suitCategoryKey) return;
       if (!stats[suitCategoryKey]) stats[suitCategoryKey] = { count: 0, sourceCategories: new Set() };
       stats[suitCategoryKey].count += 1;
-      getCategoryRawValues(row, fieldMapping).forEach((value) => stats[suitCategoryKey].sourceCategories.add(value));
+      getCategoryRawValues(row, rowFieldMapping).forEach((value) => stats[suitCategoryKey].sourceCategories.add(value));
     });
 
     return Object.fromEntries(

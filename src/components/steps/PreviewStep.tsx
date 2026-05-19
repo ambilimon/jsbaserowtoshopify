@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { buildProductSyncPlan, getImageSyncPreviewMessage } from '../../lib/sync';
+import { getBlockedSyncGateReason, getRowFieldMapping, getRowFields, getRowImageFieldIds, getRowImageSlotMapping, getRowTableName, isRowSyncGateEligible } from '../../lib/workspaceSync';
 
 export const PreviewStep = () => {
   const { 
@@ -28,15 +29,37 @@ export const PreviewStep = () => {
     const items: any[] = [];
 
     baserowRows.forEach(row => {
+      if (!isRowSyncGateEligible(row)) {
+        failed++;
+        items.push({
+          id: `${getRowTableName(row) || 'table'}-${row.id}`,
+          title: `Row ${row.id}`,
+          sku: '-',
+          basePrice: '-',
+          uploadPrice: '-',
+          imageCount: 0,
+          syncableImages: false,
+          categoryMsg: getRowTableName(row) || '-',
+          tags: [],
+          status: 'BLOCKED',
+          msg: getBlockedSyncGateReason(row),
+        });
+        return;
+      }
+
+      const rowFields = getRowFields(row, baserowFields);
+      const rowFieldMapping = getRowFieldMapping(row, fieldMapping);
+      const rowImageFieldIds = getRowImageFieldIds(row, imageFieldIds);
+      const rowImageSlotMapping = getRowImageSlotMapping(row, imageSlotMapping);
       const plan = buildProductSyncPlan(
         row,
         shopifyProducts,
-        fieldMapping,
+        rowFieldMapping,
         categoryMapping,
         tagsMapping,
-        baserowFields,
-        imageFieldIds,
-        imageSlotMapping,
+        rowFields,
+        rowImageFieldIds,
+        rowImageSlotMapping,
         shopifyMetafieldMapping,
         shopifyMetafieldDefinitions,
         priceMarkupPercent
@@ -56,14 +79,14 @@ export const PreviewStep = () => {
       const imageMsg = getImageSyncPreviewMessage(plan.draft.imageSyncSummary);
       const baseMsg = plan.action === 'update' ? `Update: ${plan.reasons.join(', ')}` : plan.reasons.join(', ');
       items.push({
-        id: row.id,
+        id: `${getRowTableName(row) || 'table'}-${row.id}`,
         title: plan.draft.title || 'Untitled',
         sku: plan.draft.sku || '-',
         basePrice: plan.draft.basePrice || '-',
         uploadPrice: plan.draft.price || '-',
         imageCount: plan.draft.imageSyncSummary.filledSlots,
         syncableImages: plan.draft.imageSyncSummary.filledSlots === 4,
-        categoryMsg: plan.draft.categoryRaw ? `${plan.draft.categoryRaw} (${plan.draft.mappedCollectionId ? 'Mapped' : 'Unmapped'})` : (fieldMapping['category'] ? 'Unmapped' : '-'),
+        categoryMsg: plan.draft.categoryRaw ? `${plan.draft.categoryRaw} (${plan.draft.mappedCollectionId ? 'Mapped' : 'Unmapped'})` : (rowFieldMapping['category'] ? 'Unmapped' : '-'),
         tags: plan.draft.tags,
         status,
         msg: [baseMsg, imageMsg].filter(Boolean).join(' | '),
@@ -116,7 +139,7 @@ export const PreviewStep = () => {
           <div className="text-xl sm:text-2xl font-bold text-amber-700">{analysis.skipped}</div>
         </div>
         <div className="bg-red-50 p-4 rounded-xl border border-red-100 shadow-sm">
-          <div className="text-red-600 text-xs font-bold uppercase mb-1 truncate">Failed</div>
+          <div className="text-red-600 text-xs font-bold uppercase mb-1 truncate">Failed/Blocked</div>
           <div className="text-xl sm:text-2xl font-bold text-red-700">{analysis.failed}</div>
         </div>
       </section>
@@ -142,6 +165,7 @@ export const PreviewStep = () => {
                       {item.status === 'UPDATE' && <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-[10px] font-bold">UPDATE</span>}
                       {item.status === 'SKIPPED' && <span className="px-2 py-0.5 bg-amber-100 text-amber-700 rounded text-[10px] font-bold">SYNCED</span>}
                       {item.status === 'FAILED' && <span className="px-2 py-0.5 bg-red-100 text-red-700 rounded text-[10px] font-bold">FAIL</span>}
+                      {item.status === 'BLOCKED' && <span className="px-2 py-0.5 bg-slate-200 text-slate-700 rounded text-[10px] font-bold">BLOCK</span>}
                     </div>
                     <div className="col-span-3 font-medium truncate text-slate-800" title={String(item.title)}>{String(item.title)}</div>
                     <div className="col-span-2 font-mono text-xs text-slate-600 truncate" title={String(item.sku)}>{String(item.sku)}</div>

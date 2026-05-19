@@ -4,6 +4,7 @@ import { shopifyRequest, baserowRequest } from '../../lib/api';
 import { CheckCircle, AlertCircle, PlayCircle, ExternalLink, Trash2, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { SAREE_IMAGE_SLOTS, buildProductSyncPlan, filterMetafieldsForProduct, getImageSyncPreviewMessage, getPrimaryVariant, splitVerificationMismatches, validateProductSyncResult, type ProductSyncDraft, type ProductSyncPlan } from '../../lib/sync';
+import { getBlockedSyncGateReason, getRowFieldMapping, getRowFields, getRowImageFieldIds, getRowImageSlotMapping, getRowTableId, getRowTableName, getWorkspaceRowKey, isRowSyncGateEligible, isWorkspaceRow } from '../../lib/workspaceSync';
 
 type SyncMode = 'test' | 'remaining' | 'all';
 type PreflightLevel = 'ok' | 'warning' | 'error' | 'pending';
@@ -174,12 +175,12 @@ export const ImportStep = () => {
   const getRowPlan = (row: any) => buildProductSyncPlan(
     row,
     shopifyProducts,
-    fieldMapping,
+    getRowFieldMapping(row, fieldMapping),
     categoryMapping,
     tagsMapping,
-    baserowFields,
-    imageFieldIds,
-    imageSlotMapping,
+    getRowFields(row, baserowFields),
+    getRowImageFieldIds(row, imageFieldIds),
+    getRowImageSlotMapping(row, imageSlotMapping),
     shopifyMetafieldMapping,
     shopifyMetafieldDefinitions,
     priceMarkupPercent
@@ -198,6 +199,10 @@ export const ImportStep = () => {
   };
 
   const getPrimaryUploadCategory = (row: any, plan: ProductSyncPlan) => {
+    if (!isRowSyncGateEligible(row)) {
+      return { key: '__blocked__', label: 'Blocked by sync gate' };
+    }
+
     const text = getRowText(row, plan);
     const normalized = text.toLowerCase();
 
@@ -288,19 +293,20 @@ export const ImportStep = () => {
     const search = productSearch.toLowerCase().trim();
     return categoryFilteredPlanItems.filter(({ row, plan }) => {
       if (!search) return true;
-      return `${plan.draft.title || ''} ${plan.draft.sku || ''} ${row.id}`.toLowerCase().includes(search);
+      return `${plan.draft.title || ''} ${plan.draft.sku || ''} ${row.id} ${getRowTableName(row)}`.toLowerCase().includes(search);
     });
   }, [categoryFilteredPlanItems, productSearch]);
 
   const visiblePlanItems = useMemo(() => {
     return searchFilteredPlanItems.filter(({ row, plan }) =>
       selectedImageCountSet.has(plan.draft.imageSyncSummary.filledSlots) &&
-      (resultFilter === 'all' || getResultFilterGroup(safeImportRunResults.rows[String(row.id)]) === resultFilter)
+      (resultFilter === 'all' || getResultFilterGroup(safeImportRunResults.rows[String(getWorkspaceRowKey(row))]) === resultFilter)
     );
   }, [searchFilteredPlanItems, selectedImageCountSet, resultFilter, safeImportRunResults.rows]);
 
   const uploadablePlanItems = useMemo(
-    () => visiblePlanItems.filter(({ plan }) =>
+    () => visiblePlanItems.filter(({ row, plan }) =>
+      isRowSyncGateEligible(row) &&
       (plan.action === 'create' || plan.action === 'update') &&
       plan.draft.imageSyncSummary.filledSlots > 0
     ),
@@ -308,7 +314,7 @@ export const ImportStep = () => {
   );
 
   const selectedPlanItems = useMemo(
-    () => uploadablePlanItems.filter(({ row }) => !deselectedRowSet.has(row.id)),
+    () => uploadablePlanItems.filter(({ row }) => !deselectedRowSet.has(getWorkspaceRowKey(row))),
     [uploadablePlanItems, deselectedRowSet]
   );
 
@@ -326,26 +332,29 @@ export const ImportStep = () => {
     });
   }, [imageSlotMapping, baserowFields]);
 
-  const hasValidImageSlotMapping = imageSlotDiagnostics.every((slot) => slot.valid);
+  const isWorkspaceScan = baserowRows.some(isWorkspaceRow);
+  const hasValidImageSlotMapping = isWorkspaceScan || imageSlotDiagnostics.every((slot) => slot.valid);
 
   const rowDiagnostics = useMemo(() => {
-    const categoryRowIds = new Set(categoryFilteredPlanItems.map(({ row }) => row.id));
-    const searchRowIds = new Set(searchFilteredPlanItems.map(({ row }) => row.id));
-    const visibleRowIds = new Set(visiblePlanItems.map(({ row }) => row.id));
-    const uploadableRowIds = new Set(uploadablePlanItems.map(({ row }) => row.id));
+    const categoryRowIds = new Set(categoryFilteredPlanItems.map(({ row }) => getWorkspaceRowKey(row)));
+    const searchRowIds = new Set(searchFilteredPlanItems.map(({ row }) => getWorkspaceRowKey(row)));
+    const visibleRowIds = new Set(visiblePlanItems.map(({ row }) => getWorkspaceRowKey(row)));
+    const uploadableRowIds = new Set(uploadablePlanItems.map(({ row }) => getWorkspaceRowKey(row)));
 
     return planItems.map(({ row, plan, category }) => {
+      const rowKey = getWorkspaceRowKey(row);
       let reason = 'Uploadable';
-      if (!categoryRowIds.has(row.id)) reason = 'Hidden by category';
-      else if (!searchRowIds.has(row.id)) reason = 'Hidden by search';
-      else if (!visibleRowIds.has(row.id)) reason = 'Hidden by image/result filter';
+      if (!isRowSyncGateEligible(row)) reason = getBlockedSyncGateReason(row);
+      else if (!categoryRowIds.has(rowKey)) reason = 'Hidden by category';
+      else if (!searchRowIds.has(rowKey)) reason = 'Hidden by search';
+      else if (!visibleRowIds.has(rowKey)) reason = 'Hidden by image/result filter';
       else if (!hasValidImageSlotMapping) reason = 'Stale image mapping';
       else if (plan.action === 'skip') reason = 'Already synced';
       else if (plan.action === 'failed') reason = plan.reasons.join(', ') || 'Missing title/SKU/price';
       else if (plan.draft.imageSyncSummary.filledSlots === 0) reason = 'No mapped images';
       else if (plan.draft.imageSyncSummary.filledSlots < 4) reason = 'Partial images';
-      else if (deselectedRowSet.has(row.id)) reason = 'Not selected';
-      else if (!uploadableRowIds.has(row.id)) reason = 'Not uploadable';
+      else if (deselectedRowSet.has(rowKey)) reason = 'Not selected';
+      else if (!uploadableRowIds.has(rowKey)) reason = 'Not uploadable';
 
       return { row, plan, category, reason };
     });
@@ -460,9 +469,10 @@ export const ImportStep = () => {
     return missing.length > 0 ? `Missing: ${missing.join(', ')}` : 'All required images are ready';
   };
 
-  const getReviewStatus = (rowId: number, plan: ProductSyncPlan) => {
+  const getReviewStatus = (rowId: number, plan: ProductSyncPlan, row?: any) => {
     const runResult = safeImportRunResults.rows[String(rowId)];
     if (runResult?.status) return runResult.status;
+    if (row && !isRowSyncGateEligible(row)) return getBlockedSyncGateReason(row);
     if (plan.action === 'skip') return 'Already synced';
     if (plan.action === 'failed') return plan.reasons.join(', ') || 'Failed validation';
     if (plan.draft.priceError) return 'Invalid price';
@@ -473,7 +483,7 @@ export const ImportStep = () => {
   };
 
   const getDiagnosticReason = (rowId: number) =>
-    rowDiagnostics.find((item) => item.row.id === rowId)?.reason || 'Uploadable';
+    rowDiagnostics.find((item) => getWorkspaceRowKey(item.row) === rowId)?.reason || 'Uploadable';
 
   const canUploadPlan = (plan: ProductSyncPlan) =>
     (plan.action === 'create' || plan.action === 'update') &&
@@ -497,7 +507,7 @@ export const ImportStep = () => {
     const completedRows = new Set(completedRowIds);
     const eligibleRows = selectedPlanItems;
     const unsyncedEligibleRows = eligibleRows
-      .filter(({ row, plan }) => plan.action === 'update' || !completedRows.has(row.id))
+      .filter(({ row, plan }) => plan.action === 'update' || !completedRows.has(getWorkspaceRowKey(row)))
       .map(({ row }) => row);
 
     if (syncMode === 'test') return unsyncedEligibleRows.slice(0, testLimit);
@@ -505,7 +515,8 @@ export const ImportStep = () => {
       return eligibleRows
         .filter(({ row, plan }) => {
           if (plan.action === 'update') return true;
-          return !completedRows.has(row.id) && !activeCreatedRowIds.has(row.id);
+          const rowKey = getWorkspaceRowKey(row);
+          return !completedRows.has(rowKey) && !activeCreatedRowIds.has(rowKey);
         })
         .map(({ row }) => row);
     }
@@ -564,42 +575,7 @@ export const ImportStep = () => {
     }
   };
 
-  const deleteProductMedia = async (mediaIds: string[]) => {
-    const ids = Array.from(new Set(mediaIds.filter(Boolean)));
-    if (ids.length === 0) return;
-
-    const deleteMutation = `
-      mutation fileDelete($fileIds: [ID!]!) {
-        fileDelete(fileIds: $fileIds) {
-          deletedFileIds
-          userErrors {
-            field
-            message
-          }
-        }
-      }
-    `;
-    let res;
-    try {
-      res = await shopifyRequest(shopifyDomain, shopifyToken, deleteMutation, { fileIds: ids });
-    } catch (error: any) {
-      const message = String(error.message || '');
-      if (message.includes('Access denied for fileDelete') || message.includes('write_files')) {
-        throw new Error('Shopify token is missing write_files scope or the user lacks delete files permission. Enable write_files in the Shopify custom app, reinstall/reauthorize it, then use the new Admin API token before running image replacement.');
-      }
-      throw error;
-    }
-    const errors = res.fileDelete?.userErrors || [];
-    const blockingErrors = errors.filter((error: any) => {
-      const message = String(error.message || '').toLowerCase();
-      return !message.includes('not found') && !message.includes('does not exist') && !message.includes('already');
-    });
-    if (blockingErrors.length > 0) {
-      throw new Error(blockingErrors.map((error: any) => error.message).join(', '));
-    }
-  };
-
-  const replaceProductImages = async (product: any, draft: ProductSyncDraft) => {
+  const addMissingProductImages = async (product: any, draft: ProductSyncDraft) => {
     const baserowUrls = Array.from(new Set(draft.imageUrls.filter(Boolean)));
     if (baserowUrls.length === 0) return { skipped: true, uploaded: 0, deleted: 0 };
 
@@ -616,27 +592,6 @@ export const ImportStep = () => {
     const uploaded = baserowUrls.filter((url) => !existingUrls.includes(url)).length;
 
     return { skipped: false, uploaded, deleted: 0 };
-  };
-
-  const assertCanDeleteFilesForImageReplacement = async (targetRows: any[]) => {
-    const requiresFileDelete = targetRows.some((row) => {
-      const plan = getRowPlan(row);
-      return plan.action === 'update' && plan.existingProduct && plan.draft.imageUrls.length > 0;
-    });
-    if (!requiresFileDelete) return;
-
-    const query = `{
-      appInstallation {
-        accessScopes {
-          handle
-        }
-      }
-    }`;
-    const data = await shopifyRequest(shopifyDomain, shopifyToken, query);
-    const scopes = new Set((data.appInstallation?.accessScopes || []).map((scope: any) => scope.handle));
-    if (!scopes.has('write_files')) {
-      throw new Error('Image replacement requires Shopify write_files scope to delete old product images. Enable write_files in the Shopify custom app, reinstall/reauthorize it, then paste the newly generated Admin API token.');
-    }
   };
 
   const addToCollection = async (productId: string, collectionId: string | null) => {
@@ -863,7 +818,7 @@ export const ImportStep = () => {
     await setSpecificationsMetafield(product.id, draft.specifications);
     await setMappedProductMetafields(product, draft, rowId);
 
-    await replaceProductImages(product, draft);
+    await addMissingProductImages(product, draft);
 
     const existingCollectionIds = product.collections?.edges?.map((edge: any) => edge.node.id) || [];
     if (draft.mappedCollectionId && !existingCollectionIds.includes(draft.mappedCollectionId)) {
@@ -907,7 +862,7 @@ export const ImportStep = () => {
               }
             }
           }
-          metafields(first: 100, namespace: "custom") {
+          metafields(first: 100) {
             edges {
               node {
                 namespace
@@ -949,22 +904,6 @@ export const ImportStep = () => {
     return { product: await fetchShopifyProductById(productId), warnings: lastWarnings };
   };
 
-  const testBaserowAuditWrite = async (fields: any[], row: any) => {
-    const requiredAuditIds = ['8253903', '8253902', '8253905', '8253906'];
-    const existingFieldIds = new Set(fields.map((field: any) => String(field.id)));
-    const missing = requiredAuditIds.filter((id) => !existingFieldIds.has(id));
-    if (missing.length > 0) {
-      throw new Error(`Missing fixed Baserow audit fields: ${missing.map((id) => `field_${id}`).join(', ')}`);
-    }
-    if (!row?.id) return;
-
-    const body = requiredAuditIds.reduce((acc: Record<string, unknown>, id) => {
-      acc[`field_${id}`] = row[`field_${id}`] ?? '';
-      return acc;
-    }, {});
-    await baserowRequest(baserowToken, `/database/rows/table/${baserowTableId}/${row.id}/`, 'PATCH', body);
-  };
-
   const runPreflight = async (rows: any[] = getTargetRows()) => {
     setPreflightRunning(true);
     const checks: PreflightCheck[] = [];
@@ -995,21 +934,29 @@ export const ImportStep = () => {
       });
 
       const requiredMappings = ['title', 'sku', 'price'];
-      const missingMappings = requiredMappings.filter((key) => !fieldMapping[key]);
+      const missingMappings = rows.flatMap((row) => {
+        const mapping = getRowFieldMapping(row, fieldMapping);
+        const missing = requiredMappings.filter((key) => !mapping[key]);
+        return missing.length > 0 ? [`${getRowTableName(row) || 'Current table'} row ${row.id}: ${missing.join(', ')}`] : [];
+      });
       addCheck({
         key: 'requiredMappings',
         label: 'Required field mappings',
-        detail: missingMappings.length === 0 ? 'Title, SKU/code, and price are mapped.' : `Missing mappings: ${missingMappings.join(', ')}`,
+        detail: missingMappings.length === 0 ? 'Title, SKU/code, and price are mapped for selected rows.' : `Missing mappings: ${missingMappings.slice(0, 5).join('; ')}`,
         level: missingMappings.length === 0 ? 'ok' : 'error',
       });
 
-      const shopifyIdFieldId = fieldMapping.syncShopifyId || '8268803';
-      const shopifyIdField = baserowFields.find((field) => String(field.id) === String(shopifyIdFieldId));
+      const writeBackReadyRows = rows.filter((row) => {
+        const mapping = getRowFieldMapping(row, fieldMapping);
+        const fields = getRowFields(row, baserowFields);
+        const ids = new Set(fields.map((field) => String(field.id)));
+        return Boolean(mapping.syncStatus || ids.has('8253903') || mapping.syncShopifyId || ids.has('8268803') || mapping.syncUrl || mapping.syncError);
+      }).length;
       addCheck({
         key: 'shopifyId',
-        label: 'Shopify ID write-back',
-        detail: shopifyIdField ? `Writing Shopify ID to ${shopifyIdField.name} (field_${shopifyIdField.id}).` : `Fallback Shopify ID field field_${shopifyIdFieldId} was not found.`,
-        level: shopifyIdField ? 'ok' : 'warning',
+        label: 'Baserow write-back fields',
+        detail: `${writeBackReadyRows} of ${rows.length} selected rows have at least one safe audit/write-back field. Product source fields will not be written.`,
+        level: writeBackReadyRows === rows.length ? 'ok' : 'warning',
       });
 
       const suspiciousSuitMappings = rows.filter((row) => {
@@ -1030,11 +977,11 @@ export const ImportStep = () => {
         appInstallation { accessScopes { handle } }
       }`);
       const scopes = new Set((shopifyData.appInstallation?.accessScopes || []).map((scope: any) => scope.handle));
-      const missingScopes = ['read_products', 'write_products', 'read_files', 'write_files'].filter((scope) => !scopes.has(scope));
+      const missingScopes = ['read_products', 'write_products', 'read_files'].filter((scope) => !scopes.has(scope));
       addCheck({
         key: 'shopifyScopes',
         label: 'Shopify permissions',
-        detail: missingScopes.length === 0 ? 'Product and file scopes are active.' : `Missing scopes: ${missingScopes.join(', ')}`,
+        detail: missingScopes.length === 0 ? 'Product read/write and file read scopes are active. Normal sync will not delete Shopify files.' : `Missing scopes: ${missingScopes.join(', ')}`,
         level: missingScopes.length === 0 ? 'ok' : 'error',
       });
 
@@ -1045,13 +992,10 @@ export const ImportStep = () => {
         level: shopifyProducts.length > 0 && shopifyCollections.length > 0 ? 'ok' : 'warning',
       });
 
-      const fields = await baserowRequest(baserowToken, `/database/fields/table/${baserowTableId}/`);
-      const rowsRes = await baserowRequest(baserowToken, `/database/rows/table/${baserowTableId}/?size=1`);
-      await testBaserowAuditWrite(fields, rowsRes.results?.[0]);
       addCheck({
         key: 'baserowAudit',
         label: 'Baserow audit write-back',
-        detail: 'Fixed status, error, created date, and last modified fields exist and accepted a safe write test.',
+        detail: 'Preflight does not write to Baserow. Import will patch only detected audit/status, Shopify ID, URL, and error fields.',
         level: 'ok',
       });
 
@@ -1128,10 +1072,11 @@ export const ImportStep = () => {
       if (stopRef.current) break;
 
       const row = targetRows[i];
+      const rowKey = getWorkspaceRowKey(row);
       const plan = getRowPlan(row);
       const title = plan.draft.title || `Row ${row.id}`;
       setRowRunResult({
-        rowId: row.id,
+        rowId: rowKey,
         status: 'Syncing',
         reason: 'In progress',
         timestamp: new Date().toLocaleString(),
@@ -1141,24 +1086,24 @@ export const ImportStep = () => {
         if (plan.action === 'failed') {
           localStats.failed++;
           const reason = plan.reasons.join(', ');
-          addLog({ rowId: row.id, title, status: 'failed', reason });
-          await syncToBaserow(row.id, 'Failed', '', reason);
-          setRowRunResult({ rowId: row.id, status: 'Failed', reason, timestamp: new Date().toLocaleString() });
+          addLog({ rowId: rowKey, title, status: 'failed', reason });
+          await syncToBaserow(row, 'Failed', '', reason);
+          setRowRunResult({ rowId: rowKey, status: 'Failed', reason, timestamp: new Date().toLocaleString() });
         } else if (plan.action === 'skip') {
           localStats.skipped++;
           const productUrl = plan.existingProduct ? getProductUrl(plan.existingProduct.id) : '';
           addLog({
-            rowId: row.id,
+            rowId: rowKey,
             title,
             status: 'skipped',
             reason: 'Already in sync',
             shopifyId: plan.existingProduct?.id,
             url: productUrl
           });
-          await syncToBaserow(row.id, 'Skipped - Already in sync', productUrl, '', plan.existingProduct?.id || '');
-          setRowRunResult({ rowId: row.id, status: 'Skipped', reason: 'Already in sync', shopifyId: plan.existingProduct?.id, url: productUrl, timestamp: new Date().toLocaleString() });
+          await syncToBaserow(row, 'Skipped - Already in sync', productUrl, '', plan.existingProduct?.id || '');
+          setRowRunResult({ rowId: rowKey, status: 'Skipped', reason: 'Already in sync', shopifyId: plan.existingProduct?.id, url: productUrl, timestamp: new Date().toLocaleString() });
         } else if (plan.action === 'update' && plan.existingProduct) {
-          const productId = await updateProduct(plan.existingProduct, plan.draft, row.id);
+          const productId = await updateProduct(plan.existingProduct, plan.draft, rowKey);
           const verification = await verifySyncedProduct(productId, plan.draft);
           const productUrl = getProductUrl(productId);
           const imageMsg = getImageSyncPreviewMessage(plan.draft.imageSyncSummary);
@@ -1166,25 +1111,25 @@ export const ImportStep = () => {
           const status = verification.warnings.length > 0 ? 'Updated - Verified with warnings' : 'Updated - Verified';
           localStats.updated++;
           addLog({
-            rowId: row.id,
+            rowId: rowKey,
             title,
             status: 'success',
             reason: `${status} ${plan.reasons.join(', ')} | ${imageMsg}${warningMsg}`,
             shopifyId: productId,
             url: productUrl
           });
-          await syncToBaserow(row.id, status, productUrl, verification.warnings.join(', '), productId);
-          setRowRunResult({ rowId: row.id, status, reason: verification.warnings.join(', ') || plan.reasons.join(', '), shopifyId: productId, url: productUrl, timestamp: new Date().toLocaleString() });
-          markRowCompleted(row.id);
+          await syncToBaserow(row, status, productUrl, verification.warnings.join(', '), productId);
+          setRowRunResult({ rowId: rowKey, status, reason: verification.warnings.join(', ') || plan.reasons.join(', '), shopifyId: productId, url: productUrl, timestamp: new Date().toLocaleString() });
+          markRowCompleted(rowKey);
         } else {
-          const productId = await createProduct(plan.draft, row.id);
+          const productId = await createProduct(plan.draft, rowKey);
           const verification = await verifySyncedProduct(productId, plan.draft);
           const productUrl = getProductUrl(productId);
           const warningMsg = verification.warnings.length > 0 ? ` | Warnings: ${verification.warnings.join(', ')}` : '';
           const status = verification.warnings.length > 0 ? 'Uploaded - Verified with warnings' : 'Uploaded - Verified';
           localStats.created++;
           addRollbackLog({
-            rowId: row.id,
+            rowId: rowKey,
             title,
             shopifyId: productId,
             url: productUrl,
@@ -1192,39 +1137,39 @@ export const ImportStep = () => {
             status: 'active',
           });
           addLog({
-            rowId: row.id,
+            rowId: rowKey,
             title,
             status: 'success',
             reason: `${status}${warningMsg}`,
             shopifyId: productId,
             url: productUrl
           });
-          await syncToBaserow(row.id, status, productUrl, verification.warnings.join(', '), productId);
-          setRowRunResult({ rowId: row.id, status, reason: verification.warnings.join(', ') || 'Created', shopifyId: productId, url: productUrl, timestamp: new Date().toLocaleString() });
-          markRowCompleted(row.id);
+          await syncToBaserow(row, status, productUrl, verification.warnings.join(', '), productId);
+          setRowRunResult({ rowId: rowKey, status, reason: verification.warnings.join(', ') || 'Created', shopifyId: productId, url: productUrl, timestamp: new Date().toLocaleString() });
+          markRowCompleted(rowKey);
         }
       } catch (error: any) {
         localStats.failed++;
         const reason = classifySyncError(error.message || 'Sync failed');
         addLog({
-          rowId: row.id,
+          rowId: rowKey,
           title,
           status: 'failed',
           reason
         });
-        setRowRunResult({ rowId: row.id, status: 'Failed', reason, timestamp: new Date().toLocaleString() });
+        setRowRunResult({ rowId: rowKey, status: 'Failed', reason, timestamp: new Date().toLocaleString() });
         try {
-          await syncToBaserow(row.id, 'Failed', '', reason, plan.existingProduct?.id || '');
+          await syncToBaserow(row, 'Failed', '', reason, plan.existingProduct?.id || '');
         } catch (writeError: any) {
           addLog({
-            rowId: row.id,
+            rowId: rowKey,
             title,
             status: 'failed',
             reason: `Baserow write-back failed: ${writeError.message || writeError}`,
           });
         }
       } finally {
-        processedRowIds.add(row.id);
+        processedRowIds.add(rowKey);
         setStats({ ...localStats });
         const processed = processedRowIds.size;
         updateRunResults({
@@ -1243,9 +1188,9 @@ export const ImportStep = () => {
     const stopped = stopRef.current;
     if (stopped) {
       targetRows
-        .filter((row) => !processedRowIds.has(row.id))
+        .filter((row) => !processedRowIds.has(getWorkspaceRowKey(row)))
         .forEach((row) => setRowRunResult({
-          rowId: row.id,
+          rowId: getWorkspaceRowKey(row),
           status: 'Stopped before sync',
           reason: 'Run stopped before this row started',
           timestamp: new Date().toLocaleString(),
@@ -1325,28 +1270,31 @@ export const ImportStep = () => {
 
   const getReadableTimestamp = () => new Date().toLocaleString();
 
-  const syncToBaserow = async (rowId: number, status: string, url: string, errorMsg: string = '', shopifyId: string = '') => {
-    const statusField = fieldMapping['syncStatus'];
-    const shopifyIdField = fieldMapping['syncShopifyId'] || '8268803';
-    const urlField = fieldMapping['syncUrl'];
-    const errorField = fieldMapping['syncError'];
+  const syncToBaserow = async (row: any, status: string, url: string, errorMsg: string = '', shopifyId: string = '') => {
+    const rowFieldMapping = getRowFieldMapping(row, fieldMapping);
+    const rowFields = getRowFields(row, baserowFields);
+    const existingFieldIds = new Set(rowFields.map((field) => String(field.id)));
+    const statusField = rowFieldMapping['syncStatus'];
+    const shopifyIdField = rowFieldMapping['syncShopifyId'] || (existingFieldIds.has('8268803') ? '8268803' : '');
+    const urlField = rowFieldMapping['syncUrl'];
+    const errorField = rowFieldMapping['syncError'];
 
     const isFailure = status === 'Failed';
     const hasWarning = status.includes('warnings');
     const timestamp = getReadableTimestamp();
     const updateBody: any = {};
-    updateBody.field_8253903 = status;
-    updateBody.field_8253902 = isFailure || hasWarning ? errorMsg : '';
-    updateBody.field_8253906 = timestamp;
-    if (status.startsWith('Uploaded')) updateBody.field_8253905 = timestamp;
+    if (existingFieldIds.has('8253903')) updateBody.field_8253903 = status;
+    if (existingFieldIds.has('8253902')) updateBody.field_8253902 = isFailure || hasWarning ? errorMsg : '';
+    if (existingFieldIds.has('8253906')) updateBody.field_8253906 = timestamp;
+    if (status.startsWith('Uploaded') && existingFieldIds.has('8253905')) updateBody.field_8253905 = timestamp;
 
-    if (statusField) updateBody[`field_${statusField}`] = status;
-    if (shopifyId || isFailure) updateBody[`field_${shopifyIdField}`] = shopifyId;
-    if (urlField && url) updateBody[`field_${urlField}`] = url;
-    if (errorField) updateBody[`field_${errorField}`] = isFailure || hasWarning ? errorMsg : '';
+    if (statusField && existingFieldIds.has(String(statusField))) updateBody[`field_${statusField}`] = status;
+    if (shopifyIdField && (shopifyId || isFailure) && existingFieldIds.has(String(shopifyIdField))) updateBody[`field_${shopifyIdField}`] = shopifyId;
+    if (urlField && url && existingFieldIds.has(String(urlField))) updateBody[`field_${urlField}`] = url;
+    if (errorField && existingFieldIds.has(String(errorField))) updateBody[`field_${errorField}`] = isFailure || hasWarning ? errorMsg : '';
 
     if (Object.keys(updateBody).length > 0) {
-      await baserowRequest(baserowToken, `/database/rows/table/${baserowTableId}/${rowId}/`, 'PATCH', updateBody);
+      await baserowRequest(baserowToken, `/database/rows/table/${getRowTableId(row, baserowTableId)}/${row.id}/`, 'PATCH', updateBody);
     }
   };
 
@@ -1684,14 +1632,15 @@ export const ImportStep = () => {
                     <div className="col-span-1 text-right">Upload</div>
                   </div>
                   {visiblePlanItems.map(({ row, plan, category }) => {
-                    const uploadable = canUploadPlan(plan);
-                    const selected = uploadable && !deselectedRowSet.has(row.id);
+                    const rowKey = getWorkspaceRowKey(row);
+                    const uploadable = isRowSyncGateEligible(row) && canUploadPlan(plan);
+                    const selected = uploadable && !deselectedRowSet.has(rowKey);
                     const categoryLabel = category.label;
-                    const reviewStatus = getReviewStatus(row.id, plan);
-                    const diagnosticReason = getDiagnosticReason(row.id);
+                    const reviewStatus = getReviewStatus(rowKey, plan, row);
+                    const diagnosticReason = getDiagnosticReason(rowKey);
                     return (
                       <label
-                        key={row.id}
+                        key={rowKey}
                         className={`grid grid-cols-12 gap-3 p-2 text-xs border-b border-slate-100 items-center ${
                           selected ? 'bg-white' : uploadable ? 'bg-slate-50 text-slate-400' : 'bg-amber-50 text-amber-900'
                         }`}
@@ -1702,11 +1651,11 @@ export const ImportStep = () => {
                             type="checkbox"
                             disabled={isRunning || !uploadable}
                             checked={selected}
-                            onChange={() => toggleRowSelection(row.id)}
+                            onChange={() => toggleRowSelection(rowKey)}
                             title={!uploadable ? reviewStatus : undefined}
                           />
                         </div>
-                        <div className="col-span-1 font-mono">{row.id}</div>
+                        <div className="col-span-1 font-mono" title={getRowTableName(row)}>{row.id}</div>
                         <div className="col-span-3 min-w-0">
                           <div className="font-semibold truncate" title={plan.draft.title || ''}>{plan.draft.title || 'Untitled'}</div>
                           <div className="text-[10px] text-slate-500 truncate">{plan.draft.sku || '-'}</div>
@@ -1829,7 +1778,7 @@ export const ImportStep = () => {
           <div>
             <h3 className="text-sm font-bold text-emerald-900">Safe Media & Rollback Guard</h3>
             <p className="text-xs text-emerald-800 mt-1">
-              Baserow images replace Shopify images only when mapped Baserow image fields contain valid image URLs. Blank image rows will not delete Shopify media. Rollback deletes only products created by this app in this browser session history.
+              Baserow images are added only when mapped image URLs are missing from Shopify. Normal sync never deletes, replaces, or reorders Shopify media. Rollback deletes only products created by this app in this browser session history.
             </p>
           </div>
         </div>

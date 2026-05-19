@@ -176,12 +176,12 @@ export const SettingsPage = () => {
             </label>
 
             <label className="block">
-              <span className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Table ID</span>
+              <span className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Fallback Table ID</span>
               <input
                 type="text"
                 value={baserowTableId}
                 onChange={(event) => setCredentials({ baserowTableId: normalizeTableId(event.target.value) })}
-                placeholder="948137 or a Baserow table URL"
+                placeholder="Optional: 948137 or a Baserow table URL"
                 className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
               />
             </label>
